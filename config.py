@@ -25,3 +25,4 @@ HEADERS = {
 SEEN_TASKS_FILE = "seen_tasks.json"
 CHAT_ID_FILE = "chat_id.txt"  # сюда сохраняется chat_id после /start, если CHAT_ID пуст
 SELECTED_CATEGORIES_FILE = "selected_categories.json"  # выбранные пользователем ID категорий
+WATERMARK_FILE = "watermark.txt"  # самая свежая дата создания задачи, что мы уже обработали

@@ -1,6 +1,6 @@
 import json
 import os
-from config import SEEN_TASKS_FILE, SELECTED_CATEGORIES_FILE
+from config import SEEN_TASKS_FILE, SELECTED_CATEGORIES_FILE, WATERMARK_FILE
 
 
 def load_seen_tasks() -> set[str]:
@@ -35,3 +35,19 @@ def load_selected_categories() -> set[str]:
 def save_selected_categories(selected: set[str]) -> None:
     with open(SELECTED_CATEGORIES_FILE, "w", encoding="utf-8") as f:
         json.dump(sorted(selected), f, ensure_ascii=False)
+
+
+def load_watermark() -> str | None:
+    """Дата создания самой свежей обработанной задачи ('YYYY-MM-DD HH:MM:SS')."""
+    if not os.path.exists(WATERMARK_FILE):
+        return None
+    try:
+        with open(WATERMARK_FILE, "r", encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def save_watermark(ts: str) -> None:
+    with open(WATERMARK_FILE, "w", encoding="utf-8") as f:
+        f.write(ts)

@@ -2,6 +2,7 @@ import asyncio
 import logging
 import time
 import html as html_lib
+from datetime import datetime
 from aiogram import Bot, Dispatcher, Router
 from aiogram.types import Message
 from aiogram.filters import CommandStart, Command
@@ -14,6 +15,8 @@ from storage import (
     save_seen_tasks,
     load_selected_categories,
     save_selected_categories,
+    load_watermark,
+    save_watermark,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -243,7 +246,11 @@ async def cmd_resume(message: Message):
 @router.message(Command("reset"))
 async def cmd_reset(message: Message):
     save_seen_tasks(set())
-    await message.answer("🔄 История сброшена.")
+    save_watermark("")  # сбросить рубеж — следующая проверка заново возьмёт точку отсчёта
+    await message.answer(
+        "🔄 Сброшено. Бот заново запомнит текущие задачи как точку отсчёта "
+        "и будет присылать только те, что появятся после этого."
+    )
 
 
 @router.message(Command("check"))
@@ -256,6 +263,31 @@ async def cmd_check(message: Message):
 
 # ──────────────────────────── Цикл проверки ────────────────────────────
 
+def _to_dt(s: str):
+    try:
+        return datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
+    except (ValueError, TypeError):
+        return None
+
+
+def _is_older(a: str, b: str) -> bool:
+    """True, если дата a строго раньше b ('YYYY-MM-DD HH:MM:SS')."""
+    da, db = _to_dt(a), _to_dt(b)
+    if da is None or db is None:
+        return False  # не смогли разобрать — не отсеиваем
+    return da < db
+
+
+def _newest(a: str, b: str) -> str:
+    """Более поздняя из двух дат (строкой). Пустые/битые игнорируются."""
+    da, db = _to_dt(a), _to_dt(b)
+    if da is None:
+        return b
+    if db is None:
+        return a
+    return a if da >= db else b
+
+
 async def check_and_send(bot: Bot) -> int:
     tasks = await get_new_tasks()
     if not tasks:
@@ -263,17 +295,37 @@ async def check_and_send(bot: Bot) -> int:
         return 0
 
     seen = load_seen_tasks()
-    new_tasks = [t for t in tasks if t.task_id not in seen]
-    if not new_tasks:
-        logger.info("Новых задач нет")
+    watermark = load_watermark()
+
+    # Первый запуск с этой логикой: запоминаем рубеж по дате СОЗДАНИЯ и не шлём
+    # бэклог. KWORK сортирует ленту по последней активности и поднимает старые
+    # проекты наверх — поэтому фильтруем именно по date_create, а не по «новизне» ID.
+    if watermark is None:
+        newest = ""
+        for t in tasks:
+            newest = _newest(newest, t.date_create)
+            seen.add(t.task_id)
+        save_seen_tasks(seen)
+        if newest:
+            save_watermark(newest)
+        logger.info(f"Инициализация: рубеж даты создания = {newest}, бэклог не отправляю.")
         return 0
 
     selected = load_selected_categories()
     sub2top = (await get_cat_index())["sub2top"]
 
+    new_watermark = watermark
+    new_count = 0
     sent = 0
-    for task in new_tasks:
-        seen.add(task.task_id)  # помечаем виденной независимо от фильтра
+    for task in tasks:
+        new_watermark = _newest(new_watermark, task.date_create)  # двигаем рубеж
+        # Отсеиваем всё, что СОЗДАНО раньше рубежа (в т.ч. поднятые старые проекты)
+        if _is_older(task.date_create, watermark):
+            continue
+        if task.task_id in seen:
+            continue
+        seen.add(task.task_id)
+        new_count += 1
         if not task_matches(task, selected, sub2top):
             continue
         try:
@@ -289,29 +341,14 @@ async def check_and_send(bot: Bot) -> int:
             logger.error(f"Ошибка отправки: {e}")
 
     save_seen_tasks(seen)
-    logger.info(f"Новых: {len(new_tasks)}, отправлено после фильтра: {sent}")
+    save_watermark(new_watermark)
+    if new_count:
+        logger.info(f"Реально новых по дате: {new_count}, отправлено после фильтра: {sent}")
     return sent
 
 
-async def seed_if_empty():
-    """Первый запуск: запоминаем текущие задачи как уже виденные, чтобы не
-    высыпать пользователю всю текущую страницу. Дальше шлём только новые."""
-    seen = load_seen_tasks()
-    if seen:
-        return
-    tasks = await get_new_tasks()
-    if tasks:
-        for t in tasks:
-            seen.add(t.task_id)
-        save_seen_tasks(seen)
-        logger.info(
-            f"Первый запуск: запомнил {len(tasks)} текущих задач, рассылаю только новые."
-        )
-
-
 async def periodic_check(bot: Bot):
-    await seed_if_empty()
-    await asyncio.sleep(10)
+    await asyncio.sleep(5)
     while True:
         if monitoring_active:
             try:

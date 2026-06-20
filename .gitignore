@@ -2,6 +2,7 @@
 chat_id.txt
 seen_tasks.json
 selected_categories.json
+watermark.txt
 __pycache__/
 *.pyc
 kwork_dump.html
